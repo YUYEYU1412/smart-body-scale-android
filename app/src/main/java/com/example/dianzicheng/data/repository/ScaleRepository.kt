@@ -7,6 +7,7 @@ import com.example.dianzicheng.domain.BodyAlgorithmType
 import com.example.dianzicheng.domain.BodyMeasurement
 import com.example.dianzicheng.domain.FamilyMember
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.util.*
 import kotlin.math.abs
@@ -40,6 +41,16 @@ class ScaleRepository(private val dao: ScaleDao) {
      */
     suspend fun getLatestMeasurement(): BodyMeasurement? =
         dao.getLatestMeasurement()?.toDomain()
+
+    /**
+     * 获取指定成员最近一次测量的体重（公斤）。
+     * 用于称重时判断「与上次差值」是否过大、触发保存确认。
+     *
+     * @param memberId 成员 ID
+     * @return 该成员最近一次体重；无历史记录时返回 null
+     */
+    suspend fun getLatestWeightForMember(memberId: String): Double? =
+        dao.getMeasurementsForMember(memberId).first().firstOrNull()?.weightKg
 
     /**
      * 获取所有家庭成员列表（Flow）。
