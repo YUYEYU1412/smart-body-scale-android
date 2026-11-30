@@ -75,6 +75,10 @@ class ScaleViewModel(
     /** 当前会话内是否已弹出过"发现新成员"提示，防止重复弹窗打扰用户 */
     private var hasAlertedForCurrentSession = false
 
+    /** 差值确认：待用户确认保存的测量结果与匹配成员（null 表示无待确认项） */
+    private var pendingSaveMeasurement: BodyMeasurement? = null
+    private var pendingSaveMember: FamilyMember? = null
+
     /**
      * 上一次完成锁定的会话 ID。
      * 当用户离秤（activeSessionId 被清空）后，阻抗数据仍可能延迟到达，
@@ -217,6 +221,10 @@ class ScaleViewModel(
         sessionCommitted = false
         sessionInterrupted = true
         stableCommitJob?.cancel()
+        // 清空可能残留的差值确认挂起状态
+        pendingSaveMeasurement = null
+        pendingSaveMember = null
+        _uiState.update { it.copy(showSaveConfirmAlert = false, saveConfirmDiffKg = 0.0) }
     }
 
     /**
@@ -301,10 +309,9 @@ class ScaleViewModel(
                     val sessionId = activeSessionId ?: lastLockedSessionId
                     val heldStableLongEnough = lastLockedChangeMs > 0L &&
                         System.currentTimeMillis() - lastLockedChangeMs >= STABLE_HOLD_REQUIRED_MS
-                    if (sessionId != null && !sessionCommitted && currentLockedWeightKg >= 3.0 && heldStableLongEnough) {
+                    if (sessionId != null && !sessionCommitted && pendingSaveMeasurement == null && currentLockedWeightKg >= 3.0 && heldStableLongEnough) {
                         AppLogger.i(TAG, "下秤，兜底提交本次测量: sessionId=${sessionId.take(8)}")
-                        sessionCommitted = true
-                        // 数据归属由「顶部绑定成员下拉」或「智能自动匹配」决定，直接提交
+                        // 提交决策交由 processMeasurement 内部完成（差值 ≥5kg 会挂起等待确认）
                         processMeasurement(sessionId, getSessionTimestamp(), commitToDb = true)
                     } else if (sessionId != null && !sessionCommitted && currentLockedWeightKg >= 3.0 && !heldStableLongEnough) {
                         // 体重未稳定保持足够时长就下秤：判定为轻踩/无效称重，丢弃本次会话
@@ -593,30 +600,41 @@ class ScaleViewModel(
 
                 var displayMeasurement = finalMeasurement
                 var matchedMember: FamilyMember? = targetMember
+                var savedNow = false
 
                 if (commitToDb) {
                     AppLogger.d(TAG, "目标成员: ${targetMember?.name ?: "未匹配 (仅保存体重)"}")
-                    try {
-                        val r = repository.saveMeasurement(
-                            finalMeasurement,
-                            targetMember = targetMember,
-                            existingId = sessionId
-                        )
-                        sessionCommitted = true
-                        displayMeasurement = r.first
-                        matchedMember = r.second
-                        AppLogger.i(TAG, "保存成功: id=${sessionId.take(8)}, weight=${String.format("%.2f", weight)} kg, member=${r.second?.name ?: "无"}")
-                        // 触发 UI 弹出「测量完成」Toast 提示
+
+                    // 差值确认：同一成员本次体重与「最近一次测量体重」相差 ≥ 5kg 时，
+                    // 先弹确认框让用户决定是否保存，避免误记（如放物品、他人误用等）。
+                    val lastWeight = targetMember?.let { m ->
+                        repository.getLatestWeightForMember(m.id)
+                    }
+                    val needConfirm = lastWeight != null &&
+                        kotlin.math.abs(lastWeight - weight) >= 5.0
+
+                    if (needConfirm) {
+                        // 挂起保存，等待用户确认；暂不写库
+                        pendingSaveMeasurement = finalMeasurement
+                        pendingSaveMember = targetMember
                         _uiState.update {
-                            it.copy(measuredToastTrigger = it.measuredToastTrigger + 1)
+                            it.copy(
+                                showSaveConfirmAlert = true,
+                                saveConfirmDiffKg = kotlin.math.abs(lastWeight - weight)
+                            )
                         }
-                    } catch (e: Exception) {
-                        AppLogger.e(TAG, "保存失败: ${e.message}")
-                        android.util.Log.e("ScaleViewModel", "Database save failed", e)
+                        AppLogger.i(TAG, "体重差 ${String.format("%.2f", kotlin.math.abs(lastWeight - weight))}kg，等待用户确认是否保存")
+                    } else {
+                        // 差值正常（或该成员无历史记录），直接保存
+                        doSave(finalMeasurement, targetMember, sessionId).let {
+                            displayMeasurement = it.first
+                            matchedMember = it.second
+                        }
+                        savedNow = true
                     }
                 }
 
-                // 判断是否需要弹出"发现新成员"提示：
+                // 判断是否需要弹出"发现新成员"提示（仅在没有差值确认弹窗时）：
                 // 匹配成员的参考体重与本次体重差距超过 7 kg，且用户未手动选择成员
                 val diff = matchedMember?.let {
                     kotlin.math.abs(it.referenceWeightKg - weight)
@@ -627,12 +645,13 @@ class ScaleViewModel(
                     && !hasAlertedForCurrentSession
                     && diff > 7.0
                     && !userManuallySelected
+                    && !_uiState.value.showSaveConfirmAlert
                 if (shouldShowAlert) {
                     hasAlertedForCurrentSession = true // 本会话内只弹一次
                 }
 
-                // 仅已写库的记录才同步 Health Connect（防抖，同一次称重只写入一次）
-                if (commitToDb) {
+                // 仅已实际写库的记录才同步 Health Connect（防抖，同一次称重只写入一次）
+                if (savedNow) {
                     scheduleHealthSync(displayMeasurement)
                 }
 
@@ -660,6 +679,79 @@ class ScaleViewModel(
     }
 
     /**
+     * 真正执行测量数据写库（供差值正常时直接保存，以及差值确认后用户点「保存」时调用）。
+     *
+     * @param measurement 待保存的测量结果
+     * @param targetMember 匹配的成员（可能为 null，仅保存体重）
+     * @param sessionId 会话 ID（用于幂等 REPLACE）
+     * @return 保存后的最终测量结果与成员（first=测量结果, second=匹配成员）
+     */
+    private suspend fun doSave(
+        measurement: BodyMeasurement,
+        targetMember: FamilyMember?,
+        sessionId: String
+    ): Pair<BodyMeasurement, FamilyMember?> {
+        return try {
+            val r = repository.saveMeasurement(
+                measurement,
+                targetMember = targetMember,
+                existingId = sessionId
+            )
+            sessionCommitted = true
+            AppLogger.i(TAG, "保存成功: id=${sessionId.take(8)}, weight=${String.format("%.2f", measurement.weightKg)} kg, member=${r.second?.name ?: "无"}")
+            // 触发 UI 弹出「测量完成」Toast 提示
+            _uiState.update {
+                it.copy(measuredToastTrigger = it.measuredToastTrigger + 1)
+            }
+            r
+        } catch (e: Exception) {
+            AppLogger.e(TAG, "保存失败: ${e.message}")
+            android.util.Log.e("ScaleViewModel", "Database save failed", e)
+            measurement to targetMember
+        }
+    }
+
+    /** 差值确认：用户点击「保存」，执行挂起的测量写库 */
+    fun confirmPendingSave() {
+        val measurement = pendingSaveMeasurement ?: run {
+            _uiState.update { it.copy(showSaveConfirmAlert = false, saveConfirmDiffKg = 0.0) }
+            return
+        }
+        val member = pendingSaveMember
+        val sessionId = measurement.id
+        pendingSaveMeasurement = null
+        pendingSaveMember = null
+        _uiState.update { it.copy(showSaveConfirmAlert = false, saveConfirmDiffKg = 0.0) }
+
+        viewModelScope.launch {
+            val (saved, matched) = doSave(measurement, member, sessionId)
+            _uiState.update { it.copy(currentMeasurement = saved) }
+            scheduleHealthSync(saved)
+            AppLogger.i(TAG, "用户确认保存: weight=${String.format("%.2f", measurement.weightKg)} kg")
+        }
+    }
+
+    /** 差值确认：用户点击「丢弃」，不保存本次测量 */
+    fun discardPendingSave() {
+        val measurement = pendingSaveMeasurement
+        pendingSaveMeasurement = null
+        pendingSaveMember = null
+        _uiState.update { it.copy(showSaveConfirmAlert = false, saveConfirmDiffKg = 0.0) }
+        // 作废已挂起的会话记录（若之前有 commitToDb=false 的展示，仅清空当前测量展示）
+        measurement?.let { m ->
+            viewModelScope.launch {
+                try {
+                    repository.deleteMeasurementById(m.id)
+                } catch (e: Exception) {
+                    AppLogger.w(TAG, "作废挂起记录失败: ${e.message}")
+                }
+            }
+        }
+        sessionCommitted = true // 标记本会话已处理，避免后续重复提交
+        AppLogger.i(TAG, "用户丢弃本次测量: weight=${String.format("%.2f", measurement?.weightKg ?: 0.0)} kg")
+    }
+
+    /**
      * 启动/重置「锁定值稳定保持后自动提交」的延迟任务。
      *
      * 每次锁定体重值发生变化时调用本方法，会取消上一次的延迟任务并重新计时。
@@ -670,15 +762,16 @@ class ScaleViewModel(
         stableCommitJob?.cancel()
         stableCommitJob = viewModelScope.launch {
             delay(STABLE_HOLD_REQUIRED_MS)
-            // 触发时校验：会话仍有效、未提交、当前仍处于锁定状态、锁定值未再变化
+            // 触发时校验：会话仍有效、未提交、无待确认的挂起保存、当前仍处于锁定状态、锁定值未再变化
             if (!sessionCommitted &&
+                pendingSaveMeasurement == null &&
                 activeSessionId == sessionId &&
                 bleClient.isStable.value &&
                 currentLockedWeightKg >= 3.0
             ) {
                 AppLogger.i(TAG, "体重已稳定保持 ${STABLE_HOLD_REQUIRED_MS}ms，自动提交本次测量: sessionId=${sessionId.take(8)}")
-                sessionCommitted = true
-                // 数据归属由「顶部绑定成员下拉」或「智能自动匹配」决定，直接提交，不再弹差值确认框
+                // 提交决策交由 processMeasurement 内部完成：差值正常直接保存，
+                // 差值 ≥5kg 则挂起等待用户确认（不再提前置 sessionCommitted）。
                 processMeasurement(sessionId, getSessionTimestamp(), commitToDb = true)
             }
         }
@@ -869,12 +962,16 @@ class ScaleViewModel(
         sessionCommitted = false
         stepOnTimeMs = 0L
         lastWeightZeroMs = 0L
+        pendingSaveMeasurement = null
+        pendingSaveMember = null
         _uiState.update {
             it.copy(
                 currentMeasurement = null,
                 liveWeightKg = 0.0,
                 impedanceOhm = 0.0,
-                isStable = false
+                isStable = false,
+                showSaveConfirmAlert = false,
+                saveConfirmDiffKg = 0.0
             )
         }
     }
