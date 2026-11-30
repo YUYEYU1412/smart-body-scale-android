@@ -1,4 +1,4 @@
-name: Create v1.8.0 release
+name: Fix v1.8.0 release asset name
 
 on:
   push:
@@ -9,11 +9,25 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  fix:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Create release with APK
+      - name: Rename APK asset
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create v1.8.0 --title "v1.8.0" --notes-file CHANGELOG.md "阿福体脂秤-1.8.0.apk"
+        run: |
+          python3 - <<'PY'
+          import os
+          import subprocess
+
+          name = "\u963f\u798f\u4f53\u8102\u79e4-1.8.0.apk"
+          subprocess.run(
+              [
+                  "gh", "api", "-X", "PATCH",
+                  "/repos/YUYEYU1412/smart-body-scale-android/releases/assets/811619955",
+                  "-f", "name=" + name,
+              ],
+              check=True,
+              env=os.environ,
+          )
+          PY
