@@ -16,18 +16,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          python3 - <<'PY'
-          import os
-          import subprocess
-
-          name = "\u963f\u798f\u4f53\u8102\u79e4-1.8.0.apk"
-          subprocess.run(
-              [
-                  "gh", "api", "-X", "PATCH",
-                  "/repos/YUYEYU1412/smart-body-scale-android/releases/assets/811619955",
-                  "-f", "name=" + name,
-              ],
-              check=True,
-              env=os.environ,
-          )
+          python3 - <<'PY' > /tmp/asset.json
+          import json
+          print(json.dumps({
+              "name": "阿福体脂秤-1.8.0.apk",
+              "label": "阿福体脂秤-1.8.0.apk",
+          }))
           PY
+          gh api -X PATCH /repos/YUYEYU1412/smart-body-scale-android/releases/assets/811619955 --input /tmp/asset.json
