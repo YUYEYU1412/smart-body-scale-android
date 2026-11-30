@@ -34,6 +34,8 @@ data class ScaleUiState(
     val selectedMember: FamilyMember? = null,
     val availableMembers: List<FamilyMember> = emptyList(),
     val showNewMemberAlert: Boolean = false,
+    val showSaveConfirmAlert: Boolean = false,
+    val saveConfirmDiffKg: Double = 0.0,
     val error: String? = null,
     val discoveredDeviceName: String? = null,
     val discoveredDeviceMac: String? = null,
