@@ -86,17 +86,17 @@ class MainActivity : ComponentActivity() {
                 ).show()
                 return@registerForActivityResult
             }
-        } else {
-            val locGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-                ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-            if (!locGranted) {
-                android.widget.Toast.makeText(
-                    this,
-                    "定位权限未开启，请前往「设置 → 应用 → 权限」开启位置信息权限，否则系统将屏蔽体脂秤蓝牙广播",
-                    android.widget.Toast.LENGTH_LONG
-                ).show()
-                return@registerForActivityResult
-            }
+        }
+        // 定位权限在所有版本都需要（去掉 neverForLocation 后，扫描 iBeacon 广播必需）
+        val locGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!locGranted) {
+            android.widget.Toast.makeText(
+                this,
+                "定位权限未开启，请前往「设置 → 应用 → 权限」开启位置信息权限，否则系统将屏蔽体脂秤蓝牙广播",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+            return@registerForActivityResult
         }
 
         // 权限已授予：若当前处于配对模式或尚未绑定设备，立即启动配对扫描；若已绑定设备则恢复常规扫描
@@ -227,27 +227,27 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun checkPermissions() {
+        // 【关键修复】：AFU 秤广播是 iBeacon 格式，去掉 neverForLocation 后，
+        // Android 12+ 扫描 iBeacon 必须依赖定位权限。因此无论系统版本，都需申请
+        // BLUETOOTH_SCAN/CONNECT 与 ACCESS_FINE_LOCATION 定位权限。
+        val missing = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val missing = listOf(
-                Manifest.permission.BLUETOOTH_SCAN,
-                Manifest.permission.BLUETOOTH_CONNECT
-            ).filter {
-                ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
+                missing.add(Manifest.permission.BLUETOOTH_SCAN)
             }
-            if (missing.isNotEmpty()) {
-                requestPermissionLauncher.launch(missing.toTypedArray())
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                missing.add(Manifest.permission.BLUETOOTH_CONNECT)
             }
-        } else {
-            val locGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-                ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-            if (!locGranted) {
-                requestPermissionLauncher.launch(
-                    arrayOf(
-                        Manifest.permission.ACCESS_FINE_LOCATION,
-                        Manifest.permission.ACCESS_COARSE_LOCATION
-                    )
-                )
-            }
+        }
+        // 定位权限在所有版本都需要（Android 12+ 去掉 neverForLocation 后扫描 iBeacon 必需）
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            missing.add(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            missing.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+        if (missing.isNotEmpty()) {
+            requestPermissionLauncher.launch(missing.toTypedArray())
         }
     }
 

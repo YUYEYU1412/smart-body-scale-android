@@ -39,8 +39,8 @@ fun DashboardContent(
     onStartScan: () -> Unit,
     onDismissAlert: () -> Unit,
     onSelectMember: (FamilyMember?) -> Unit,
-    onBindMember: (FamilyMember) -> Unit,
     onNavigateToPairing: () -> Unit = {},
+    onToastConsumed: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -62,6 +62,19 @@ fun DashboardContent(
             lastStableState = true
         } else if (currentMeas == null) {
             lastStableState = false
+        }
+    }
+
+    // 测量完成并保存后，弹出 Toast 提示（一次性消费，防止返回首页时重复弹出）
+    val toastContext = LocalContext.current
+    LaunchedEffect(uiState.measuredToastTrigger) {
+        if (uiState.measuredToastTrigger > 0) {
+            android.widget.Toast.makeText(
+                toastContext,
+                "测量完成",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+            onToastConsumed()
         }
     }
 
@@ -159,8 +172,7 @@ fun DashboardContent(
                 uiState.currentMeasurement?.let {
                     MeasurementResultCard(
                         measurement = it,
-                        availableMembers = uiState.availableMembers,
-                        onBindMember = onBindMember
+                        availableMembers = uiState.availableMembers
                     )
                 }
             }
@@ -456,22 +468,13 @@ fun ConnectionStatusChip(
 
 @Composable
 fun WeightDisplay(weight: Double, isStable: Boolean, isCompact: Boolean = false) {
-    val infiniteTransition = rememberInfiniteTransition()
-    val alpha by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = if (!isStable && weight > 0) 0.5f else 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(500),
-            repeatMode = RepeatMode.Reverse
-        )
-    )
-
-    val size = if (isCompact) 180.dp else 240.dp
+    // 容器尺寸与字号：恢复原版大小，同时保证数字单行不换行
+    val boxSize = if (isCompact) 180.dp else 240.dp
     val fontSize = if (isCompact) 60.sp else 76.sp
 
     Box(
         modifier = Modifier
-            .size(size)
+            .size(boxSize)
             .background(
                 brush = Brush.radialGradient(
                     colors = listOf(
@@ -482,18 +485,27 @@ fun WeightDisplay(weight: Double, isStable: Boolean, isCompact: Boolean = false)
             ),
         contentAlignment = Alignment.Center
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            // 普通直接显示，无动画过渡
             Text(
                 text = String.format("%.2f", weight),
                 fontSize = fontSize,
-                fontWeight = FontWeight.Black,
-                color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (weight > 0) alpha else 0.3f)
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (weight > 0) 1f else 0.3f),
+                maxLines = 1,
+                softWrap = false,
+                textAlign = TextAlign.Center
             )
             Text(
                 text = "kg",
                 fontSize = if (isCompact) 20.sp else 24.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.primary
+                fontWeight = FontWeight.Normal,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
@@ -502,11 +514,8 @@ fun WeightDisplay(weight: Double, isStable: Boolean, isCompact: Boolean = false)
 @Composable
 fun MeasurementResultCard(
     measurement: BodyMeasurement,
-    availableMembers: List<FamilyMember>,
-    onBindMember: (FamilyMember) -> Unit
+    availableMembers: List<FamilyMember>
 ) {
-    var showBindDialog by remember { mutableStateOf(false) }
-
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(8.dp),
@@ -515,41 +524,6 @@ fun MeasurementResultCard(
         )
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
-            // Member Binding Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Default.AccountCircle,
-                        contentDescription = null,
-                        modifier = Modifier.size(22.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "数据所属: ${measurement.memberNameSnapshot ?: "未绑定成员"}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                if (availableMembers.isNotEmpty()) {
-                    OutlinedButton(
-                        onClick = { showBindDialog = true },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                        modifier = Modifier.height(32.dp),
-                        shape = MaterialTheme.shapes.medium
-                    ) {
-                        Text("重选/绑定成员", fontSize = 12.sp)
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
             val hasBia = measurement.impedanceOhm > 0.0 && measurement.bodyFatPct > 0.0
             // 从成员列表查找性别，用于体脂率健康区间判断（男女标准不同）
             val isMale = availableMembers.firstOrNull { it.id == measurement.memberId }
@@ -599,20 +573,6 @@ fun MeasurementResultCard(
                 )
             }
         }
-    }
-
-    if (showBindDialog) {
-        SelectMemberDialog(
-            members = availableMembers,
-            currentMemberId = measurement.memberId,
-            onDismiss = { showBindDialog = false },
-            onSelect = { member ->
-                if (member != null) {
-                    onBindMember(member)
-                }
-                showBindDialog = false
-            }
-        )
     }
 }
 
@@ -785,8 +745,8 @@ fun DashboardScreen(
         onStartScan = { viewModel.startScanning() },
         onDismissAlert = { viewModel.dismissAlert() },
         onSelectMember = { viewModel.selectMember(it) },
-        onBindMember = { viewModel.bindCurrentMeasurementToMember(it) },
         onNavigateToPairing = onNavigateToPairing,
+        onToastConsumed = { viewModel.consumeMeasuredToast() },
         modifier = modifier
     )
 }
@@ -814,7 +774,6 @@ private fun DashboardIdlePreview() {
             onStartScan = {},
             onDismissAlert = {},
             onSelectMember = {},
-            onBindMember = {}
         )
     }
 }
@@ -859,7 +818,6 @@ private fun DashboardMeasuredPreview() {
             onStartScan = {},
             onDismissAlert = {},
             onSelectMember = {},
-            onBindMember = {}
         )
     }
 }

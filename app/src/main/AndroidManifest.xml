@@ -5,12 +5,20 @@
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" android:maxSdkVersion="30" />
-    <uses-permission
-        android:name="android.permission.BLUETOOTH_SCAN"
-        android:usesPermissionFlags="neverForLocation"
-        tools:targetApi="s" />
+    <!--
+        关键修复（最终根因）：AFU 秤（AFU-WL-TZ-A1）的广播是 iBeacon 格式
+        （Manufacturer Data = Apple 0x004C）。
+        Android 12+ 若 BLUETOOTH_SCAN 声明了 neverForLocation，系统会自动过滤掉 iBeacon 类
+        Beacon 广播——这正是"系统蓝牙/nRF Connect 能扫到，但本 App 永远扫不到"的根本原因。
+        因此必须：
+        1. 去掉 neverForLocation（它是过滤 iBeacon 的开关）；
+        2. 提供完整的 ACCESS_FINE_LOCATION 定位权限（不加 maxSdkVersion 截断），
+           因为去掉 neverForLocation 后，Android 12+ 扫描 iBeacon 必须依赖定位权限；
+        3. 运行时也需申请 ACCESS_FINE_LOCATION（见 MainActivity.checkPermissions）。
+    -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
     <uses-permission android:name="android.permission.INTERNET" />

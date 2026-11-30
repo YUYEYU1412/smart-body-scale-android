@@ -110,9 +110,21 @@ class ScaleRepository(private val dao: ScaleDao) {
         // 写入数据库（REPLACE 策略：同 ID 覆盖旧记录）
         dao.insertMeasurement(recalculated.toEntity())
 
-        // 用本次体重更新成员参考体重，供下次智能匹配参考
+        // 用本次体重更新成员参考体重，供下次智能匹配参考。
+        // 【修复】采用「平滑更新」防止误匹配污染：仅当本次体重与成员现有参考体重差距
+        // 在合理波动范围内（<= 15kg，视为同一人）时直接采用本次值；差距过大（可能是
+        // 智能匹配误把他人体重归到该成员）时，折中取两者中点，避免参考体重被一次
+        // 错误匹配彻底带偏，进而引发后续匹配雪崩。
         memberToBind?.let { member ->
-            dao.insertMember(member.copy(referenceWeightKg = measurement.weightKg).toEntity())
+            val prev = member.referenceWeightKg
+            val newRef = if (prev <= 0.0) {
+                measurement.weightKg // 首次测量，直接记录
+            } else if (kotlin.math.abs(prev - measurement.weightKg) <= 15.0) {
+                measurement.weightKg // 同一人正常波动，直接更新
+            } else {
+                (prev + measurement.weightKg) / 2.0 // 差距过大，折中防污染
+            }
+            dao.insertMember(member.copy(referenceWeightKg = newRef).toEntity())
         }
 
         return Pair(recalculated, memberToBind)
@@ -239,15 +251,17 @@ class ScaleRepository(private val dao: ScaleDao) {
             return members.first()
         }
 
-        // 3. 在已测过体重的成员中，寻找体重最接近的成员（容差放宽至 10.0kg，适应日常体重正常浮动与衣服波动）
+        // 3. 在已测过体重的成员中，寻找体重最接近的成员（容差 10.0kg，适应日常体重正常浮动与衣服波动）
         val best = measuredMembers.minByOrNull { abs(it.referenceWeightKg - weightKg) }
         if (best != null && abs(best.referenceWeightKg - weightKg) <= 10.0) {
             return best
         }
 
-        // 4. 若与已测成员差值较大，但存在未测过体重的新增成员，优先归属于未测成员
+        // 4. 与已测成员差值较大时，只有在「差距明显超出单人合理波动（> 15kg）」时，
+        //    才考虑把本次测量归属于一个未测过体重的新成员；否则宁可兜底到最接近的已测成员，
+        //    避免因一次体重波动较大就把测量错误归给新成员，造成匹配雪崩。
         val unmeasured = members.firstOrNull { it.referenceWeightKg <= 0.0 }
-        if (unmeasured != null) {
+        if (unmeasured != null && best != null && abs(best.referenceWeightKg - weightKg) > 15.0) {
             return unmeasured
         }
 

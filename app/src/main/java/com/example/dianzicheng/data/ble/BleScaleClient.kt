@@ -51,6 +51,7 @@ class BleScaleClient(private val context: Context) {
         MultiScalePacketParser.UUID_SERVICE_CHIPSEA_OKOK,    // 0xFFF0 (芯海科技 / OKOK 方案)
         MultiScalePacketParser.UUID_SERVICE_GENERIC_FFE0,    // 0xFFE0 (通用透传秤)
         MultiScalePacketParser.UUID_SERVICE_XIAOMI_WECHAT,   // 0xFEE7 (小米/微信运动秤)
+        UUID.fromString("00001530-0000-1000-8000-00805F9B34FB"), // 0x1530 (AFU 秤广播携带的第二服务 UUID，抓包见 issue #15)
         UUID.fromString("0000FFA0-0000-1000-8000-00805F9B34FB"), // Yolanda / Fitdays / 沃莱扩展
         UUID.fromString("0000FFE5-0000-1000-8000-00805F9B34FB"), // 芯海 / OKOK 扩展
         UUID.fromString("0000FEE0-0000-1000-8000-00805F9B34FB")  // 微信硬件 / 小米扩展
@@ -170,7 +171,8 @@ class BleScaleClient(private val context: Context) {
      */
     fun detectMatchedModel(deviceName: String?, scanRecord: android.bluetooth.le.ScanRecord?): ScaleModel {
         val name = deviceName ?: ""
-        // 优先检查 Service UUID 是否包含 AFU 专属服务 (0xFFB0)，或设备名明确包含 AFU/WL-TZ/TZ-A1/TZ-B1/阿福
+        // 【精简】只识别阿福秤：优先检查 Service UUID 是否包含 AFU 专属服务 (0xFFB0)，
+        // 或设备名明确包含 AFU/WL-TZ/TZ-A1/TZ-B1/阿福。
         if (scanRecord?.serviceUuids?.any { it.uuid.toString().uppercase().contains("FFB0") } == true ||
             name.contains("AFU", ignoreCase = true) ||
             name.contains("阿福", ignoreCase = true) ||
@@ -179,37 +181,6 @@ class BleScaleClient(private val context: Context) {
             name.contains("TZ-B1", ignoreCase = true) ||
             name.equals("A1", ignoreCase = true)) {
             return ScaleModel.AFU_PROTOCOL
-        }
-
-        val advData = MultiScalePacketParser.parseAdvertisement(scanRecord, preferredModel)
-        if (advData?.protocolName?.contains("Xiaomi", ignoreCase = true) == true) {
-            return if (advData.protocolName.contains("2")) ScaleModel.XIAOMI_SCALE_2 else ScaleModel.XIAOMI_SCALE_1
-        }
-        if (advData?.protocolName?.contains("Yolanda", ignoreCase = true) == true ||
-            advData?.protocolName?.contains("Boohee", ignoreCase = true) == true) {
-            return ScaleModel.BOOHEE_YOLANDA
-        }
-        if (name.contains("Yolanda", ignoreCase = true) || name.contains("Boohee", ignoreCase = true) ||
-            name.contains("薄荷", ignoreCase = true) || name.contains("轻牛", ignoreCase = true) ||
-            name.startsWith("BH_", ignoreCase = true) || name.startsWith("BH-", ignoreCase = true) ||
-            name.contains("Fitdays", ignoreCase = true) || name.contains("合泰", ignoreCase = true)) {
-            return ScaleModel.BOOHEE_YOLANDA
-        }
-        if (name.startsWith("MIBFS", ignoreCase = true) || name.contains("米家", ignoreCase = true) ||
-            name.contains("小米", ignoreCase = true) || name.startsWith("MISCALE", ignoreCase = true) ||
-            name.equals("MI_SCALE", ignoreCase = true)) {
-            return ScaleModel.XIAOMI_SCALE_2
-        }
-        if (name.contains("OKOK", ignoreCase = true) || name.contains("Chipsea", ignoreCase = true) ||
-            name.contains("芯海", ignoreCase = true) || name.startsWith("CS-", ignoreCase = true)) {
-            return ScaleModel.OKOK_CHIPSEA
-        }
-        if (name.contains("Senssun", ignoreCase = true) || name.contains("香山", ignoreCase = true) ||
-            name.contains("CAMRY", ignoreCase = true)) {
-            return ScaleModel.SENSSUN
-        }
-        if (name.startsWith("S9", ignoreCase = true) || name.startsWith("zS7", ignoreCase = true)) {
-            return ScaleModel.PHICOMM_S9
         }
         return ScaleModel.AUTO
     }
@@ -238,7 +209,14 @@ class BleScaleClient(private val context: Context) {
         val isMatchedMac = !lastPairedMac.isNullOrEmpty() && device.address.equals(lastPairedMac, ignoreCase = true)
         if (isMatchedMac) return true
 
-        // 2. 检查黑名单厂商（Apple、Google、Microsoft、Samsung、Huawei 等设备绝对不是体脂秤）
+        // 2. 【关键修复 (issue #15)】优先判断体脂秤/体重秤 Service UUID 匹配。
+        //    AFU 秤广播的厂商数据嵌套了 Apple iBeacon 特征（Company ID=0x004C），
+        //    若先走下方黑名单厂商过滤，会因命中 Apple 而被误拦截。因此必须先于黑名单，
+        //    只要命中秤服务 UUID（含 AFU 0xFFB0、SIG WSS/BCS 等）就直接判定为秤。
+        val hasService = serviceUuids?.any { it.uuid in SUPPORTED_SERVICE_UUIDS } == true
+        if (hasService) return true
+
+        // 3. 检查黑名单厂商（Apple、Google、Microsoft、Samsung、Huawei 等设备绝对不是体脂秤）
         if (rawBytes != null && rawBytes.size >= 4) {
             var i = 0
             while (i < rawBytes.size - 3) {
@@ -251,6 +229,11 @@ class BleScaleClient(private val context: Context) {
                         val hasExplicitScaleName = deviceName?.let { name ->
                             name.contains("Scale", ignoreCase = true) ||
                             name.contains("Weight", ignoreCase = true) ||
+                            name.contains("AFU", ignoreCase = true) ||
+                            name.contains("阿福", ignoreCase = true) ||
+                            name.contains("WL-TZ", ignoreCase = true) ||
+                            name.contains("TZ-A1", ignoreCase = true) ||
+                            name.contains("TZ-B1", ignoreCase = true) ||
                             name.contains("体脂", ignoreCase = true) ||
                             name.contains("电子秤", ignoreCase = true) ||
                             name.contains("体重", ignoreCase = true)
@@ -263,10 +246,6 @@ class BleScaleClient(private val context: Context) {
                 i += len + 1
             }
         }
-
-        // 3. 支持的体脂秤/体重秤 Service UUID 匹配（含 AFU、SIG WSS/BCS、OKOK/芯海等）
-        val hasService = serviceUuids?.any { it.uuid in SUPPORTED_SERVICE_UUIDS } == true
-        if (hasService) return true
 
         // 4. 广播数据包直接可解析出有效体重（如小米秤 Service Data、免配对广播秤）
         if (MultiScalePacketParser.parseAdvertisement(scanRecord, preferredModel) != null) {
@@ -404,6 +383,8 @@ class BleScaleClient(private val context: Context) {
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             val device = result.device
+            // 【诊断日志】每次收到广播都记录，用于确认扫描回调是否被系统触发
+            AppLogger.d(TAG, "onScanResult 回调触发: name=${device.name}, addr=${device.address}, rssi=${result.rssi}, uuids=${result.scanRecord?.serviceUuids?.joinToString(",") { it.uuid.toString().take(8) } ?: "none"}")
 
             // 模式 1：处于手动配对模式，或尚未记住任何设备
             if (isPairingMode || lastPairedMac.isNullOrEmpty()) {
@@ -446,13 +427,8 @@ class BleScaleClient(private val context: Context) {
                     val advScaleData = if (isScale) MultiScalePacketParser.parseAdvertisement(result.scanRecord, preferredModel) else null
                     val liveWeight = if (isScale && advScaleData != null && advScaleData.weightKg in 3.0..350.0) advScaleData.weightKg else null
                     val matchedModel = detectMatchedModel(parsedName, result.scanRecord)
-                    val isXiaomi = matchedModel == ScaleModel.XIAOMI_SCALE_1 || matchedModel == ScaleModel.XIAOMI_SCALE_2 ||
-                                   parsedName?.startsWith("MIBFS", ignoreCase = true) == true ||
-                                   parsedName?.startsWith("MISCALE", ignoreCase = true) == true ||
-                                   parsedName?.contains("小米", ignoreCase = true) == true ||
-                                   parsedName?.contains("米家", ignoreCase = true) == true
-                    // 仅当明确为小米广播秤，或广播包已直接解析出有效实时体重 (>= 3.0kg) 且非 AFU GATT 协议时，才标记为免连接广播秤
-                    val isBroadcast = isXiaomi || (advScaleData != null && advScaleData.weightKg >= 3.0 && matchedModel != ScaleModel.AFU_PROTOCOL)
+                    // 【精简】仅保留阿福秤：AFU 是 GATT 协议秤，绝不走广播免连接分支
+                    val isBroadcast = false
 
                     val defaultName = if (isScale) {
                         if (advScaleData != null && advScaleData.protocolName.isNotBlank()) {
@@ -524,74 +500,8 @@ class BleScaleClient(private val context: Context) {
                 val name = device.name ?: result.scanRecord?.deviceName ?: parseNameFromBytes(result.scanRecord?.bytes) ?: "体脂秤设备 (${device.address.takeLast(5)})"
 
                 val matchedModel = detectMatchedModel(name, result.scanRecord)
-                val isXiaomi = matchedModel == ScaleModel.XIAOMI_SCALE_1 || matchedModel == ScaleModel.XIAOMI_SCALE_2 ||
-                               name.startsWith("MIBFS", ignoreCase = true) ||
-                               name.startsWith("MISCALE", ignoreCase = true) ||
-                               name.contains("小米", ignoreCase = true) ||
-                               name.contains("米家", ignoreCase = true)
 
-                // 尝试直接从广播数据解析（如小米秤、免配对广播秤即踩即读；AFU 系列必走 GATT，绝不走广播分支）
-                val advScaleData = if (matchedModel == ScaleModel.AFU_PROTOCOL) null
-                    else MultiScalePacketParser.parseAdvertisement(result.scanRecord, preferredModel)
-                val isBroadcastPacket = advScaleData != null && (
-                    isXiaomi ||
-                    advScaleData.protocolName.contains("Xiaomi", ignoreCase = true) ||
-                    advScaleData.weightKg > 0.0 ||
-                    _connectionState.value == ConnectionState.MEASURING
-                )
-                if (isBroadcastPacket && advScaleData != null) {
-                    // Bug #25 修复：只要 parseAdvertisement 返回非 null，就判定为广播秤，统一在此处理。
-                    // 原条件 "advScaleData.weightKg > 0.0" 会导致离秤 0kg 包 fall-through 到下方 GATT 连接逻辑，
-                    // 从而错误地对广播秤发起 GATT 连接。
-                    if (advScaleData.weightKg > 0.0) {
-                        _weight.value = advScaleData.weightKg
-                        val validStable = advScaleData.isStable && (advScaleData.weightKg >= 3.0)
-                        _isStable.value = validStable
-                        if (validStable) {
-                            _connectionState.value = ConnectionState.MEASURING
-                            // 仅当示数锁定且有明确阻抗上报时接收阻抗
-                            if (advScaleData.impedanceOhm != null && advScaleData.impedanceOhm > 0.0 && advScaleData.weightKg >= 3.0) {
-                                _impedance.value = advScaleData.impedanceOhm
-                            }
-                        } else {
-                            if (_connectionState.value != ConnectionState.MEASURING) {
-                                _connectionState.value = ConnectionState.CONNECTED
-                            }
-                            // 实时动态示数阶段强制清零阻抗，杜绝上一轮或爬升中残留
-                            _impedance.value = 0.0
-                        }
-                    } else {
-                        // 广播秤下秤包（weightKg == 0.0）：立即归零体重与稳定状态，切回已连接状态
-                        AppLogger.d(TAG, "广播秤下秤包 (0.0kg)：归零测量状态")
-                        _weight.value = 0.0
-                        _isStable.value = false
-                        _impedance.value = 0.0
-                        if (_connectionState.value == ConnectionState.MEASURING) {
-                            _connectionState.value = ConnectionState.CONNECTED
-                        }
-                    }
-
-                    _discoveredDevice.value = Pair(name, device.address)
-
-                    // 重置 2.5s 无广播数据超时定时器（无论体重是否为 0 均重置，避免超时回调再次归零干扰）
-                    inactivityRunnable?.let { handler.removeCallbacks(it) }
-                    val watchdog = Runnable {
-                        AppLogger.d(TAG, "无广播数据超时 (2.5s): 用户已下秤，重置测量状态")
-                        _weight.value = 0.0
-                        _isStable.value = false
-                        _impedance.value = 0.0
-                        if (_connectionState.value == ConnectionState.MEASURING) {
-                            _connectionState.value = ConnectionState.CONNECTED
-                        }
-                    }
-                    inactivityRunnable = watchdog
-                    handler.postDelayed(watchdog, 2500)
-
-                    // 广播秤保持扫描流以持续接收实时示数，直接返回，不走 GATT 连接逻辑
-                    return
-                }
-
-                // 非广播秤（AFU / SIG / OKOK 等需 GATT 双向通信的设备）：建立 GATT 连接
+                // 【精简】仅保留阿福秤：AFU 必走 GATT 连接，绝不走广播免连接分支
                 // 【核心保护】：若当前已在连接中或已建立连接/测量中，绝不重复发起 GATT 连接，防止多广播包碰撞
                 if (_connectionState.value == ConnectionState.CONNECTING ||
                     _connectionState.value == ConnectionState.CONNECTED ||
@@ -786,24 +696,48 @@ class BleScaleClient(private val context: Context) {
         }
         _connectionState.value = ConnectionState.SCANNING
 
-        // 构建低延迟与高召回扫描参数配置（针对 MIUI/HyperOS/ColorOS/OriginOS 启用 Aggressive 模式）
-        val settingsBuilder = ScanSettings.Builder()
+        // 构建扫描参数配置。
+        // 【关键修复】：完全照搬 1.1 版本（实测秒连）的极简 ScanSettings —— 仅 LOW_LATENCY + reportDelay=0。
+        // 1.5.x 引入的 MATCH_MODE_AGGRESSIVE + CALLBACK_TYPE_ALL_MATCHES + MATCH_NUM_MAX_ADVERTISEMENT
+        // 三件套在部分 ROM（如 Xiaomi 15 / HyperOS 2）上存在兼容性 bug，会导致扫描回调完全不触发。
+        val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)  // 最低延迟，最快发现设备
             .setReportDelay(0)                                 // 不批量缓存，立即回调
+            .build()
 
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-            settingsBuilder.setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
-            settingsBuilder.setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
-            settingsBuilder.setNumOfMatches(ScanSettings.MATCH_NUM_MAX_ADVERTISEMENT)
+        // 【最终修复 —— 关键根因（两处配套）】：
+        // 1. Manifest 已去掉 BLUETOOTH_SCAN 的 neverForLocation，并恢复完整定位权限。
+        //    因为 AFU 秤广播是 iBeacon 格式（Manufacturer Data = Apple 0x004C），
+        //    neverForLocation 会导致系统过滤 iBeacon，永远扫不到该秤。
+        // 2. 去掉 neverForLocation 后，改用「无过滤扫描 startScan(null)」即可正常收到
+        //    iBeacon 广播。此前在小米 15（HyperOS 2）上实测：使用 ScanFilter 会导致
+        //    扫描回调零触发（兼容性 bug），无过滤扫描则能正常回调。
+        // 因此这里彻底使用无过滤扫描，交由应用层 isScaleAdvertisement() 识别 AFU 秤。
+
+        // 【关键修复】：
+        // AFU 秤是「待机休眠不广播」的被动设备（必须主动建立 GATT 连接才能读数据）。
+        // 若仅在「扫描到广播回调」时才发起 connect()，则秤休眠时永远收不到回调 → 永远连不上。
+        // 1.1 版本（实测秒连）的做法是：已绑定 MAC 时，在扫描的同时「直接主动发起 GATT 连接」
+        // 作为主要路径，扫描仅作兜底。此处照搬该做法。
+        if (!isPairingMode && !lastPairedMac.isNullOrEmpty()) {
+            val targetMac = lastPairedMac
+            if (targetMac != null) {
+                try {
+                    if (android.bluetooth.BluetoothAdapter.checkBluetoothAddress(targetMac)) {
+                        val pairedDevice = bluetoothAdapter?.getRemoteDevice(targetMac)
+                        if (pairedDevice != null && _connectionState.value == ConnectionState.SCANNING) {
+                            AppLogger.i(TAG, "已绑定设备，主动发起 GATT 直连: $targetMac")
+                            connect(pairedDevice)
+                        }
+                    } else {
+                        AppLogger.w(TAG, "已绑定 MAC 格式无效，跳过直连: $targetMac")
+                    }
+                } catch (e: Exception) {
+                    AppLogger.w(TAG, "直连已绑定设备失败，回退到扫描: ${e.message}")
+                }
+            }
         }
-        val settings = settingsBuilder.build()
 
-        // 先尝试停止旧扫描（防止重复启动导致系统报错）
-        try {
-            scanner.stopScan(scanCallback)
-        } catch (e: Exception) {}
-
-        // 以无过滤器方式启动扫描（由 isScaleAdvertisement 逻辑层过滤）
         try {
             scanner.startScan(null, settings, scanCallback)
             isScanning = true
@@ -1226,8 +1160,7 @@ class BleScaleClient(private val context: Context) {
      */
     private fun handleQnFrame(data: ByteArray, charUuid: String, hexStr: String): Pair<Boolean, MultiScalePacketParser.ParsedScaleData?> {
         val none = Pair(false, null as MultiScalePacketParser.ParsedScaleData?)
-        if (preferredModel != ScaleModel.AUTO && preferredModel != ScaleModel.BOOHEE_YOLANDA &&
-            preferredModel != ScaleModel.AFU_PROTOCOL && preferredModel != ScaleModel.OTHER_GENERIC) return none
+        if (preferredModel != ScaleModel.AUTO && preferredModel != ScaleModel.AFU_PROTOCOL) return none
         if (!QnProtocol.isNotifyUuid(charUuid) || !QnProtocol.isQnFrame(data)) return none
 
         val cmd = data[0].toInt() and 0xFF
@@ -1247,8 +1180,8 @@ class BleScaleClient(private val context: Context) {
                 return Pair(true, null)
             }
             QnProtocol.CMD_WEIGHT -> {
-                // 仅在已完成 QN 握手或用户明确选择薄荷/沃莱时才按 QN 体重帧解析，避免与 OKOK 等 0x10 帧混淆
-                if (qnProtocolType == null && preferredModel != ScaleModel.BOOHEE_YOLANDA) return none
+                // 仅在已完成 QN 握手时才按 QN 体重帧解析，避免与 OKOK 等 0x10 帧混淆
+                if (qnProtocolType == null) return none
                 val result = QnProtocol.parseWeightFrame(data) ?: return none
                 if (result.isStable && result.weightKg >= 3.0) {
                     if (!qnFinishAckSent) {
@@ -1335,10 +1268,10 @@ class BleScaleClient(private val context: Context) {
         }
         AppLogger.d(TAG, "收到原始蓝牙数据: $hexStr$parsedDetails")
 
-        // 重置 2.5s 无数据包超时定时器（下秤停测后，自动重置状态，确保下一次称重生成全新记录）
+        // 重置 1.5s 无数据包超时定时器（下秤停测后，自动重置状态，确保下一次称重生成全新记录）
         inactivityRunnable?.let { handler.removeCallbacks(it) }
         val watchdog = Runnable {
-            AppLogger.d(TAG, "无数据超时 (2.5s): 用户已下秤，重置测量状态")
+            AppLogger.d(TAG, "无数据超时 (1.5s): 用户已下秤，重置测量状态")
             // 超时后将所有测量状态重置为 0，为下次称重做准备
             _weight.value = 0.0
             _isStable.value = false
@@ -1348,7 +1281,7 @@ class BleScaleClient(private val context: Context) {
             }
         }
         inactivityRunnable = watchdog
-        handler.postDelayed(watchdog, 2500)  // 2500ms 无数据则认为用户已下秤
+        handler.postDelayed(watchdog, 1500)  // 1500ms 无数据则认为用户已下秤
 
         // 更新测量结果
         scaleResult?.let { result ->

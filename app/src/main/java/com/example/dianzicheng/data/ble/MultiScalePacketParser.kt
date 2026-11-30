@@ -115,56 +115,19 @@ object MultiScalePacketParser {
         // 其余通过校验的 AF45 帧（0x54 历史记录帧等）不产生本次测量值，也不交给其它协议误判
         if (isValidAf45Frame(data)) return null
 
-        // 优先分支 1：用户明确指定了偏好型号，优先执行该型号的专属解析
+        // 【精简】仅保留阿福秤：只执行 AFU 协议解析
         when (preferredModel) {
             ScaleModel.AFU_PROTOCOL -> parseAfu(data)?.let { return it }
-            ScaleModel.BOOHEE_YOLANDA -> parseYolandaIcomon(data)?.let { return it }
-            ScaleModel.XIAOMI_SCALE_1, ScaleModel.XIAOMI_SCALE_2 -> parseXiaomiPayload(data)?.let { return it }
-            ScaleModel.OKOK_CHIPSEA, ScaleModel.SENSSUN -> parseOkokChipsea(data)?.let { return it }
-            ScaleModel.SIG_STANDARD -> {
-                parseBluetoothSigWss(data)?.let { return it }
-                parseBluetoothSigBcs(data)?.let { return it }
-            }
             else -> {}
         }
 
-        // 优先分支 2：特征 UUID 明确匹配
         // AFU 私有特征 (0xFFB2 通知 / 0xFFB0 服务)
         if (uuidStr.contains("FFB2") || uuidStr.contains("FFB0")) {
             parseAfu(data)?.let { return it }
         }
-        // Bluetooth SIG 国际标准特征 (0x2A9C Body Composition / 0x2A9D Weight Measurement)
-        if (uuidStr.contains("2A9C")) {
-            parseBluetoothSigBcs(data)?.let { return it }
-        }
-        if (uuidStr.contains("2A9D")) {
-            parseBluetoothSigWss(data)?.let { return it }
-        }
-        // 沃莱 / 薄荷健康特征 (0xFFA1 / 0xFFE1)
-        if (uuidStr.contains("FFA1") || uuidStr.contains("FFE1")) {
-            parseYolandaIcomon(data)?.let { return it }
-        }
 
-        // 默认/兜底全协议级联匹配
-        // 1. 尝试 AFU 私有协议（含 0xAC 帧头，严格校验 w3 基准偏移量 0x68 与 status <= 0x05，防串扰）
+        // 默认/兜底：尝试 AFU 私有协议（含 0xAC 帧头，严格校验 w3 基准偏移量 0x68 与 status <= 0x05，防串扰）
         parseAfu(data)?.let { return it }
-
-        // 2. 尝试沃莱 (Yolanda) / 薄荷健康 (Boohee) / 轻牛 / 合泰协议 (8 字节流 0xCE/0xCA/0xCB 或 20 字节复合帧)
-        parseYolandaIcomon(data)?.let { return it }
-
-        // 3. 尝试小米/米家格式（内部严格校验年月日时间合法性，杜绝未知特征误判）
-        parseXiaomiPayload(data)?.let { return it }
-
-        // 4. 尝试 OKOK / 芯海科技 / 香山等通用格式
-        parseOkokChipsea(data)?.let { return it }
-
-        // 5. 仅在 UUID 明确包含 181D 或 181B 时尝试 SIG 标准解析，避免对未知特征盲目误判
-        if (uuidStr.contains("181D")) {
-            parseBluetoothSigWss(data)?.let { return it }
-        }
-        if (uuidStr.contains("181B")) {
-            parseBluetoothSigBcs(data)?.let { return it }
-        }
 
         return null
     }
@@ -313,10 +276,9 @@ object MultiScalePacketParser {
                             parseYolandaIcomon(payloadWithoutCompany)?.let { return it }
                         }
 
-                        // OKOK / 芯海透传格式：仅当具备明确的芯海 Company ID、或用户指定了 OKOK 型号、或设备名/服务具有秤特征时才解析！
+                        // OKOK / 芯海透传格式：仅当具备明确的芯海 Company ID 时解析
                         val isOkokChipseaCandidate = companyId == 0x0590 || // Chipsea 芯海官方 SIG ID
                                                      companyId in listOf(0x01DA, 0x00D2) || // Telink / Dialog 常用秤芯片
-                                                     preferredModel == ScaleModel.OKOK_CHIPSEA ||
                                                      hasScaleKeyword ||
                                                      hasScaleService
                         if (isOkokChipseaCandidate && companyId !in NON_SCALE_COMPANY_IDS) {
@@ -325,7 +287,7 @@ object MultiScalePacketParser {
                     }
 
                     // 尝试无 Company ID 的 OKOK / 芯海透传格式（同理严格限制候选条件）
-                    val isOkokCandidateNoCompany = preferredModel == ScaleModel.OKOK_CHIPSEA || hasScaleKeyword || hasScaleService
+                    val isOkokCandidateNoCompany = hasScaleKeyword || hasScaleService
                     if (isOkokCandidateNoCompany && companyId !in NON_SCALE_COMPANY_IDS) {
                         parseOkokChipsea(mfgPayload)?.let { return it }
                     }

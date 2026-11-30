@@ -108,6 +108,20 @@ class ScaleViewModel(
     /** 最近一次体重归零的时刻，用于判断再次锁定是否为短时续接 */
     private var lastWeightZeroMs = 0L
 
+    /**
+     * 最后一次「锁定体重值发生变化」的时刻（毫秒）。
+     * 用于下秤时判断本次称重是否真正完成：只有当锁定值已稳定保持一段时间
+     * （≥ STABLE_HOLD_REQUIRED_MS）才提交，否则视为「轻踩/物品划过」等无效称重丢弃。
+     */
+    private var lastLockedChangeMs = 0L
+
+    /**
+     * 「锁定值稳定保持后自动提交」的延迟任务。
+     * 锁定体重值每变化一次即重置，稳定保持达到 STABLE_HOLD_REQUIRED_MS 后触发提交，
+     * 不必等用户下秤，从而避免阿福秤「保持最终体重显示」阶段拖延记录。
+     */
+    private var stableCommitJob: Job? = null
+
     /** 体重不稳定时的延迟清空会话 Job，重新稳定时取消该任务以防误清空 */
     private var clearSessionJob: Job? = null
 
@@ -125,6 +139,13 @@ class ScaleViewModel(
 
         /** 实时体重超出锁定值超过该幅度时，判定该锁定为爬升过程中的过早误报，作废会话 */
         private const val SUPERSEDE_THRESHOLD_KG = 3.0
+
+        /**
+         * 锁定体重值需保持稳定的最短时长（毫秒）。
+         * 锁定值稳定保持达到该时长后，立即提交本次测量（不必等用户下秤），
+         * 避免阿福秤「保持最终体重显示」阶段（约 5~7 秒）拖延记录时间。
+         */
+        private const val STABLE_HOLD_REQUIRED_MS = 1500L
     }
 
     init {
@@ -141,10 +162,15 @@ class ScaleViewModel(
      * 注意：只在用户已明确选择成员时，才同步更新该成员的最新信息（如修改了身高）；
      * 若未选择任何成员（selectedMember == null），保持 null 不自动绑定，
      * 以免干扰后续的智能自动匹配逻辑。
+     *
+     * 首次加载时，会尝试恢复上次会话中用户选择的成员（通过 PreferenceManager 持久化），
+     * 从而让「顶部绑定成员下拉」默认停留在上一次的选项，而非每次重开都回到「全员智能自动匹配」。
      */
     private fun observeMembers() {
         viewModelScope.launch {
-            repository.getMembers().collect { members ->
+            combine(repository.getMembers(), preferenceManager?.selectedMemberId ?: kotlinx.coroutines.flow.flowOf(null)) { members, savedMemberId ->
+                members to savedMemberId
+            }.collect { (members, savedMemberId) ->
                 _uiState.update { state ->
                     val currentSelected = state.selectedMember
                     val updatedSelected = if (currentSelected != null) {
@@ -153,8 +179,11 @@ class ScaleViewModel(
                     } else if (members.size == 1) {
                         // 系统中仅有唯一家庭成员（如默认"自己"）时，自动选中，无歧义
                         members.first()
+                    } else if (savedMemberId != null) {
+                        // 恢复上次选择的成员；若该成员已被删除则回退为智能匹配
+                        members.firstOrNull { it.id == savedMemberId }
                     } else {
-                        null // 多成员时保持智能自动匹配模式
+                        null // 多成员且无历史选择时保持智能自动匹配模式
                     }
                     state.copy(
                         availableMembers = members,
@@ -168,42 +197,26 @@ class ScaleViewModel(
     /**
      * 用户手动选择成员（或切换为智能匹配模式）。
      *
-     * 若当前已有测量结果且选择了具体成员，立即用新成员参数重新计算并保存。
+     * 仅更新「当前选中的成员」，供下一次称重时决定数据归属；
+     * 同时重置上一次的测量会话状态，确保下一个人称重时能生成全新的 session，
+     * 避免把第二个人的数据误记为第一个人的 session（导致数据消失）。
      *
      * @param member 选择的成员；传 null 表示切换为智能自动匹配
      */
     fun selectMember(member: FamilyMember?) {
         _uiState.update { it.copy(selectedMember = member) }
-        val currentMeas = _uiState.value.currentMeasurement
-        if (currentMeas != null && member != null) {
-            bindCurrentMeasurementToMember(member)
-        }
-    }
-
-    /**
-     * 将当前测量结果重新绑定到指定成员，重新计算 BIA 指标并更新数据库。
-     * 常用于用户点击"重选/绑定成员"后的回调。
-     *
-     * @param member 要绑定的目标成员
-     */
-    fun bindCurrentMeasurementToMember(member: FamilyMember) {
-        val currentMeas = _uiState.value.currentMeasurement ?: return
+        // 持久化本次选择，下次打开应用时恢复（null 表示「全员智能自动匹配」）
         viewModelScope.launch {
-            try {
-                val boundResult = repository.bindMeasurementToMember(currentMeas, member)
-                // 手动绑定即用户明确要保留这条记录，视为已写库
-                sessionCommitted = true
-                _uiState.update {
-                    it.copy(
-                        currentMeasurement = boundResult,
-                        selectedMember = member
-                    )
-                }
-                scheduleHealthSync(boundResult)
-            } catch (e: Exception) {
-                android.util.Log.e("ScaleViewModel", "Error binding measurement to member", e)
-            }
+            preferenceManager?.saveSelectedMemberId(member?.id)
         }
+        // 重置上一次测量会话：清空锁定会话与已提交标记，让下一个人称重生成全新记录
+        lastLockedSessionId = null
+        activeSessionId = null
+        currentLockedWeightKg = 0.0
+        lastLockedChangeMs = 0L
+        sessionCommitted = false
+        sessionInterrupted = true
+        stableCommitJob?.cancel()
     }
 
     /**
@@ -246,14 +259,18 @@ class ScaleViewModel(
                     if (bleClient.isStable.value && lastLockedSessionId != null && abs(weight - currentLockedWeightKg) >= 0.005) {
                         AppLogger.i(TAG, "锁定状态下示数校准更新: ${String.format("%.2f", currentLockedWeightKg)}kg -> ${String.format("%.2f", weight)}kg, sessionId=${lastLockedSessionId?.take(8)}")
                         currentLockedWeightKg = weight
+                        lastLockedChangeMs = System.currentTimeMillis()
                         val sessionId = lastLockedSessionId!!
                         activeSessionId = sessionId
+                        // 【修复】锁定期校准仅更新内存/展示，不立即写库，待下秤时统一提交最终值
                         processMeasurement(
                             sessionId = sessionId,
                             timestamp = getSessionTimestamp(),
-                            commitToDb = true,
+                            commitToDb = false,
                             explicitWeight = weight
                         )
+                        // 锁定值已变化，重置「稳定后自动提交」定时器
+                        scheduleStableCommit(sessionId)
                     }
 
                     // 过早锁定作废：秤可能在体重爬升过程中误报"稳定"（如爬到 18kg 时），
@@ -279,12 +296,24 @@ class ScaleViewModel(
                         _uiState.update { it.copy(currentMeasurement = null) }
                     }
                 } else if (weight <= 0.0) {
-                    // 体重归零，说明用户已离秤：仅当锁定的体重 >= 3.0kg 且尚未写库时才兜底提交
+                    // 体重归零，说明用户已离秤：仅当锁定体重 >= 3.0kg、且该锁定值已
+                    // 持续稳定保持足够时长（而非快速波动/轻踩），才判定为有效测量并提交。
                     val sessionId = activeSessionId ?: lastLockedSessionId
-                    if (sessionId != null && !sessionCommitted && currentLockedWeightKg >= 3.0) {
+                    val heldStableLongEnough = lastLockedChangeMs > 0L &&
+                        System.currentTimeMillis() - lastLockedChangeMs >= STABLE_HOLD_REQUIRED_MS
+                    if (sessionId != null && !sessionCommitted && currentLockedWeightKg >= 3.0 && heldStableLongEnough) {
                         AppLogger.i(TAG, "下秤，兜底提交本次测量: sessionId=${sessionId.take(8)}")
                         sessionCommitted = true
+                        // 数据归属由「顶部绑定成员下拉」或「智能自动匹配」决定，直接提交
                         processMeasurement(sessionId, getSessionTimestamp(), commitToDb = true)
+                    } else if (sessionId != null && !sessionCommitted && currentLockedWeightKg >= 3.0 && !heldStableLongEnough) {
+                        // 体重未稳定保持足够时长就下秤：判定为轻踩/无效称重，丢弃本次会话
+                        AppLogger.i(TAG, "下秤时体重未稳定保持足够时长，判定为无效称重，丢弃会话: sessionId=${sessionId.take(8)}")
+                        activeSessionId = null
+                        lastLockedSessionId = null
+                        sessionCommitted = false
+                        currentLockedWeightKg = 0.0
+                        _uiState.update { it.copy(currentMeasurement = null) }
                     }
                     activeSessionId = null
                     hasAlertedForCurrentSession = false
@@ -327,16 +356,17 @@ class ScaleViewModel(
                             currentLockedWeightKg = w
                             if (interruptionWithinGrace) sessionInterrupted = false
                             AppLogger.i(TAG, "体重再次稳定(同一会话): ${String.format("%.2f", w)} kg, sessionId=${sessionId.take(8)}")
-                            // 同一会话体重微调，同步更新持久化记录
+                            // 同一会话体重微调：仅更新内存/展示，不立即写库，待下秤时统一提交最终值
                             processMeasurement(
                                 sessionId = sessionId,
                                 timestamp = getSessionTimestamp(),
-                                commitToDb = true,
+                                commitToDb = false,
                                 explicitImpedance = bleClient.impedance.value,
                                 explicitWeight = w
                             )
                         } else {
                             currentLockedWeightKg = w
+                            lastLockedChangeMs = System.currentTimeMillis()
                             AppLogger.i(TAG, "体重锁定稳定: ${String.format("%.2f", w)} kg")
                             val newSessionId = java.util.UUID.randomUUID().toString()
                             activeSessionId = newSessionId
@@ -344,15 +374,16 @@ class ScaleViewModel(
                             activeSessionTimestamp = System.currentTimeMillis()
                             sessionInterrupted = false
                             sessionCommitted = false
-                            // 锁定时立即写入数据库，确保穿袜、普通秤、老人小孩等无阻抗场景也能及时安全持久化。
-                            // 显式传入当前 bleClient.impedance.value（若穿袜或未踩电极，此时严格为 0.0）
+                            // 【修复】锁定时仅更新内存/展示，不立即写库；待稳定保持足够时长后自动提交
                             processMeasurement(
                                 sessionId = newSessionId,
                                 timestamp = activeSessionTimestamp,
-                                commitToDb = true,
+                                commitToDb = false,
                                 explicitImpedance = bleClient.impedance.value,
                                 explicitWeight = w
                             )
+                            // 锁定值稳定后自动提交定时器
+                            scheduleStableCommit(newSessionId)
                         }
                     }
                 } else {
@@ -386,10 +417,11 @@ class ScaleViewModel(
                 val lockStillValid = liveWeight <= 0.0 || liveWeight <= currentLockedWeightKg + SUPERSEDE_THRESHOLD_KG
                 if (imp > 0.0 && sessionId != null && currentLockedWeightKg >= 3.0 && lockStillValid) {
                     AppLogger.i(TAG, "收到阻抗数据: ${imp.toInt()} Ω，更新记录 sessionId=${sessionId.take(8)}")
+                    // 【修复】阻抗到达仅更新内存/展示，不立即写库；待下秤时统一提交最终记录
                     processMeasurement(
                         sessionId = sessionId,
                         timestamp = getSessionTimestamp(),
-                        commitToDb = true,
+                        commitToDb = false,
                         explicitImpedance = imp
                     )
                 }
@@ -574,6 +606,10 @@ class ScaleViewModel(
                         displayMeasurement = r.first
                         matchedMember = r.second
                         AppLogger.i(TAG, "保存成功: id=${sessionId.take(8)}, weight=${String.format("%.2f", weight)} kg, member=${r.second?.name ?: "无"}")
+                        // 触发 UI 弹出「测量完成」Toast 提示
+                        _uiState.update {
+                            it.copy(measuredToastTrigger = it.measuredToastTrigger + 1)
+                        }
                     } catch (e: Exception) {
                         AppLogger.e(TAG, "保存失败: ${e.message}")
                         android.util.Log.e("ScaleViewModel", "Database save failed", e)
@@ -616,6 +652,36 @@ class ScaleViewModel(
     /** 关闭"发现新成员"提示弹窗 */
     fun dismissAlert() {
         _uiState.update { it.copy(showNewMemberAlert = false) }
+    }
+
+    /** 消费「测量完成」Toast 触发器，防止返回首页时重复弹出 */
+    fun consumeMeasuredToast() {
+        _uiState.update { it.copy(measuredToastTrigger = 0) }
+    }
+
+    /**
+     * 启动/重置「锁定值稳定保持后自动提交」的延迟任务。
+     *
+     * 每次锁定体重值发生变化时调用本方法，会取消上一次的延迟任务并重新计时。
+     * 当锁定值保持稳定达到 STABLE_HOLD_REQUIRED_MS 后，直接提交本次测量
+     * （不必等用户下秤），从而避免阿福秤「保持最终体重显示」阶段拖延记录时间。
+     */
+    private fun scheduleStableCommit(sessionId: String) {
+        stableCommitJob?.cancel()
+        stableCommitJob = viewModelScope.launch {
+            delay(STABLE_HOLD_REQUIRED_MS)
+            // 触发时校验：会话仍有效、未提交、当前仍处于锁定状态、锁定值未再变化
+            if (!sessionCommitted &&
+                activeSessionId == sessionId &&
+                bleClient.isStable.value &&
+                currentLockedWeightKg >= 3.0
+            ) {
+                AppLogger.i(TAG, "体重已稳定保持 ${STABLE_HOLD_REQUIRED_MS}ms，自动提交本次测量: sessionId=${sessionId.take(8)}")
+                sessionCommitted = true
+                // 数据归属由「顶部绑定成员下拉」或「智能自动匹配」决定，直接提交，不再弹差值确认框
+                processMeasurement(sessionId, getSessionTimestamp(), commitToDb = true)
+            }
+        }
     }
 
     /** 待执行的 Health Connect 防抖同步任务 */

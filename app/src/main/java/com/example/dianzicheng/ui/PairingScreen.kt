@@ -66,7 +66,6 @@ fun PairingScreen(
 
     var bindingMac by remember { mutableStateOf<String?>(null) }
     var boundSuccess by remember { mutableStateOf(false) }
-    var showModelDialog by remember { mutableStateOf(false) }
     var showOtherDevices by remember { mutableStateOf(false) }
 
     // 蓝牙与定位权限配置
@@ -161,15 +160,6 @@ fun PairingScreen(
                             )
                         }
                     }
-                },
-                actions = {
-                    IconButton(onClick = { showModelDialog = true }) {
-                        Icon(
-                            imageVector = Icons.Default.Tune,
-                            contentDescription = "选择特定型号偏好",
-                            tint = if (uiState.selectedScaleModel != ScaleModel.AUTO) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                        )
-                    }
                 }
             )
         },
@@ -210,45 +200,6 @@ fun PairingScreen(
                 .padding(horizontal = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // ── 型号偏好轻量指示 ──
-            if (uiState.selectedScaleModel != ScaleModel.AUTO) {
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Info,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "优先匹配协议: ${uiState.selectedScaleModel.displayName}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(
-                            onClick = {
-                                viewModel.selectScaleModel(ScaleModel.AUTO)
-                                viewModel.startPairingScan()
-                            },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                        ) {
-                            Text("重置为自动", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                }
-            }
-
             // ── 异常状态提示（蓝牙关闭 / 定位未开启） ──
             if (!uiState.isBluetoothEnabled) {
                 BluetoothDisabledCard(
@@ -323,7 +274,7 @@ fun PairingScreen(
                 // 3. 当未搜到任何秤时呈现等待指引卡片
                 if (confirmedScales.isEmpty()) {
                     item(key = "empty_guidance") {
-                        SearchingGuidanceCard(onShowModelDialog = { showModelDialog = true })
+                        SearchingGuidanceCard()
                     }
                 }
 
@@ -371,21 +322,6 @@ fun PairingScreen(
                 }
             }
         }
-    }
-
-    // 型号偏好选择弹窗
-    if (showModelDialog) {
-        SelectScaleModelDialog(
-            currentModel = uiState.selectedScaleModel,
-            onModelSelected = { model ->
-                viewModel.selectScaleModel(model)
-                if (hasBlePermissions()) {
-                    viewModel.startPairingScan()
-                }
-                showModelDialog = false
-            },
-            onDismiss = { showModelDialog = false }
-        )
     }
 }
 
@@ -733,9 +669,7 @@ private fun ConfirmedScaleCard(
  * 未搜到秤时的排查指引卡片。
  */
 @Composable
-private fun SearchingGuidanceCard(
-    onShowModelDialog: () -> Unit
-) {
+private fun SearchingGuidanceCard() {
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -755,29 +689,19 @@ private fun SearchingGuidanceCard(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "体脂秤唤醒与排查提示",
+                    text = "阿福体脂秤唤醒提示",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
             }
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "1. 大多数体脂秤熄屏时会自动休眠并关闭蓝牙，请双脚站上秤踩亮屏幕；\n" +
-                       "2. 请保持手机与体脂秤在 3 米以内，且手机蓝牙与定位服务处于开启状态；\n" +
-                       "3. 若使用的是薄荷、小米、香山或斐讯等特定品牌，可尝试手动指定型号。",
+                text = "1. 体脂秤熄屏时会自动休眠并关闭蓝牙，请双脚站上秤踩亮屏幕；\n" +
+                       "2. 请保持手机与体脂秤在 3 米以内，且手机蓝牙与定位服务处于开启状态。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 lineHeight = 20.sp
             )
-            Spacer(modifier = Modifier.height(12.dp))
-            OutlinedButton(
-                onClick = onShowModelDialog,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("按品牌型号筛选 (如小米、薄荷、斐讯)")
-            }
         }
     }
 }

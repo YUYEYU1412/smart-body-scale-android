@@ -5,6 +5,9 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.health.connect.client.PermissionController
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
@@ -60,8 +63,6 @@ fun ProfileContent(
     onNavigateToPairing: () -> Unit = onResetPairing,
     pairedMac: String? = null,
     pairedDeviceName: String? = null,
-    selectedScaleModel: ScaleModel = ScaleModel.AUTO,
-    onSelectScaleModel: (ScaleModel) -> Unit = {},
     selectedBodyAlgorithm: BodyAlgorithmType = BodyAlgorithmType.COMMERCIAL,
     onSelectBodyAlgorithm: (BodyAlgorithmType) -> Unit = {},
     healthConnectEnabled: Boolean = false,
@@ -100,7 +101,6 @@ fun ProfileContent(
     var showWebdavDialog by remember { mutableStateOf(false) }
     var showLogDialog by remember { mutableStateOf(false) }
     var showUnpairConfirmDialog by remember { mutableStateOf(false) }
-    var showModelDialog by remember { mutableStateOf(false) }
     var showAlgorithmDialog by remember { mutableStateOf(false) }
     var memberToDelete by remember { mutableStateOf<FamilyMember?>(null) }
     var memberToEdit by remember { mutableStateOf<FamilyMember?>(null) }
@@ -293,16 +293,6 @@ fun ProfileContent(
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                     )
                     SettingsItem(
-                        title = "体脂秤型号与品牌",
-                        subtitle = selectedScaleModel.displayName,
-                        icon = Icons.Default.Tune,
-                        onClick = { showModelDialog = true }
-                    )
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                    )
-                    SettingsItem(
                         title = "体成分计算算法",
                         subtitle = selectedBodyAlgorithm.displayName,
                         icon = Icons.Default.Calculate,
@@ -324,31 +314,22 @@ fun ProfileContent(
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                     )
                     SettingsItem(
-                        title = "查看运行日志",
-                        subtitle = if (logEntries.isEmpty()) "暂无日志" else "共 ${logEntries.size} 条记录",
-                        icon = Icons.AutoMirrored.Filled.Article,
-                        onClick = { showLogDialog = true }
-                    )
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                    )
-                    SettingsItem(
                         title = "关于软件",
-                        subtitle = "版本 1.5.1",
+                        subtitle = "版本 1.8.0（长按查看运行日志）",
                         icon = Icons.Default.Info,
                         onClick = {
                             try {
                                 context.startActivity(
                                     android.content.Intent(
                                         android.content.Intent.ACTION_VIEW,
-                                        android.net.Uri.parse("https://github.com/maoziban/smart-body-scale-android")
+                                        android.net.Uri.parse("https://github.com/YUYEYU1412/smart-body-scale-android")
                                     )
                                 )
                             } catch (_: Exception) {
                                 Toast.makeText(context, "无法打开浏览器", Toast.LENGTH_SHORT).show()
                             }
-                        }
+                        },
+                        onLongClick = { showLogDialog = true }
                     )
                 }
             }
@@ -514,14 +495,6 @@ fun ProfileContent(
         )
     }
 
-    if (showModelDialog) {
-        SelectScaleModelDialog(
-            currentModel = selectedScaleModel,
-            onModelSelected = onSelectScaleModel,
-            onDismiss = { showModelDialog = false }
-        )
-    }
-
     if (showAlgorithmDialog) {
         SelectBodyAlgorithmDialog(
             currentAlgorithm = selectedBodyAlgorithm,
@@ -531,19 +504,30 @@ fun ProfileContent(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SettingsItem(
     title: String,
     subtitle: String? = null,
     icon: ImageVector,
     onClick: () -> Unit,
-    isLoading: Boolean = false
+    isLoading: Boolean = false,
+    onLongClick: (() -> Unit)? = null
 ) {
+    val clickModifier = if (onLongClick != null) {
+        Modifier.combinedClickable(
+            enabled = !isLoading,
+            onClick = onClick,
+            onLongClick = onLongClick
+        )
+    } else {
+        Modifier.clickable(enabled = !isLoading, onClick = onClick)
+    }
     Surface(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        color = androidx.compose.ui.graphics.Color.Transparent,
-        enabled = !isLoading
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(clickModifier),
+        color = androidx.compose.ui.graphics.Color.Transparent
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
@@ -1274,7 +1258,6 @@ fun ProfileScreen(
     val logEntries by viewModel.logEntries.collectAsState()
     val pairedMac by viewModel.pairedMac.collectAsState()
     val pairedDeviceName by viewModel.pairedDeviceName.collectAsState()
-    val selectedScaleModel by viewModel.selectedScaleModel.collectAsState()
     val selectedBodyAlgorithm by viewModel.selectedBodyAlgorithm.collectAsState()
 
     val zeppLifeSyncEnabled by viewModel.zeppLifeSyncEnabled.collectAsState()
@@ -1318,8 +1301,6 @@ fun ProfileScreen(
         onNavigateToPairing = onNavigateToPairing,
         pairedMac = pairedMac,
         pairedDeviceName = pairedDeviceName,
-        selectedScaleModel = selectedScaleModel,
-        onSelectScaleModel = { viewModel.selectScaleModel(it) },
         selectedBodyAlgorithm = selectedBodyAlgorithm,
         onSelectBodyAlgorithm = { viewModel.selectBodyAlgorithm(it) },
         healthConnectEnabled = healthConnectEnabled,

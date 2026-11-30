@@ -1,11 +1,25 @@
-# 智能体脂秤 Android 客户端 (Smart Body Scale Android)
+# 智能体脂秤 Android 客户端（阿福专版）
 
-这是一个基于 Android 平台开发的**智能体脂秤客户端应用**。
+[![GitHub forks](https://img.shields.io/github/forks/YUYEYU1412/smart-body-scale-android?style=social)](https://github.com/YUYEYU1412/smart-body-scale-android)
 
+一个基于 Android 平台开发的**智能体脂秤客户端应用**，专为**蚂蚁阿福体脂秤（AFU-WL-TZ-A1）**优化。
 
-ios版项目地址https://github.com/maoziban/smart-body-scale-IOS
-ios已经停更酷安上有其他大佬更新 @Xuanlprk
-以下内容都是ai生成
+> 本项目 fork 自 [maoziban/smart-body-scale-android](https://github.com/maoziban/smart-body-scale-android)，在上游基础上修复了 1.5+ 版本阿福秤连接困难的问题，并精简为阿福单一设备场景，提升称重体验。
+
+---
+
+## 🎯 与上游版本的区别
+
+| 维度 | 上游 1.5.2 | 本 fork 1.8.0 |
+| --- | --- | --- |
+| 设备支持 | 多品牌多协议 | 专注阿福（AFU 0xAC 协议） |
+| 阿福秤连接 | 1.5+ 版本扫描困难 | 修复 iBeacon 广播被过滤问题，秒连 |
+| 记录时间 | 稳定 2.5 秒 | 稳定 1.5 秒，更快出结果 |
+| 多用户归属 | 数据易乱记 | 完全由顶部「绑定成员」下拉决定 |
+| 型号选择 | 多型号 UI | 已精简移除 |
+
+详细更新内容见 [CHANGELOG.md](CHANGELOG.md)。
+
 ---
 
 ## 🌟 功能特性
@@ -17,7 +31,8 @@ ios已经停更酷安上有其他大佬更新 @Xuanlprk
 - 👥 **多成员家庭管理**：
   - 支持添加、删除家庭成员，**免去烦琐的体重估算输入**。
   - **首测智能绑定**：新成员首次称重时，系统会自动捕获并将实际体重绑定为该成员的参考体重。
-  - **动态权重匹配**：后续测量时，系统会自动在 $\pm 7\text{kg}$ 的范围内动态匹配最接近的家庭成员。
+  - **动态权重匹配**：后续测量时，系统会自动在 ± 7 kg 的范围内动态匹配最接近的家庭成员。
+  - **记住上次选择**：顶部「绑定成员」下拉默认停留在上一次的选项。
 - 📅 **历史测量档案与详情页**：
   - 提供清爽的测量历史卡片流，支持一键删除单次记录。
   - **二级测量详情页**：点击卡片可平滑切入二级详情界面，以专业的指标网格完整展示多达 8 项身体参数及其达标分析。
@@ -43,18 +58,18 @@ ios已经停更酷安上有其他大佬更新 @Xuanlprk
 本客户端通过订阅 `FFB2` 蓝牙特征通知的 20 字节原始十六进制报文（例：`AC 29 00 69 40 82 02 00 05 40 ...`）进行实时动态解析：
 
 | 字节偏移 (Index) | 格式说明 | 协议解析规则 |
-| :--- | :--- | :--- |
+| --- | --- | --- |
 | **第 0 字节** | 报文头 | 必须为魔数 `0xAC` 才会进行数据解析 |
 | **第 1-6 字节** | MAC 地址 | 体脂秤设备的物理 MAC 地址 |
 | **第 6 字节** | 稳定标志位 | `0x02` 表示体重数值锁定且稳定，其它表示称重中 |
-| **第 3-5 字节** | 体重数值 | 重量 ($\text{kg}$) = $\frac{(raw[3] - 0x68) \times 65536 + raw[4] \times 256 + raw[5]}{1000.0}$ |
-| **第 8-9 字节** | 电阻抗 (BIA) | Big Endian 格式双字节阻抗值（例：`0x0540` = $1344\,\Omega$） |
+| **第 3-5 字节** | 体重数值 | 重量 (kg) = ((raw[3] − 0x68) × 65536 + raw[4] × 256 + raw[5]) / 1000.0 |
+| **第 8-9 字节** | 电阻抗 (BIA) | Big Endian 格式双字节阻抗值（例：`0x0540` = 1344 Ω） |
 
 ---
 
 ## 📂 项目结构
 
-```text
+```
 app/src/main/java/com/example/dianzicheng/
 │
 ├── data/
@@ -74,7 +89,7 @@ app/src/main/java/com/example/dianzicheng/
 
 1. **准备环境**：
    - 确保安装了 Android Studio Jellyfish 或更高版本。
-   - Android SDK 必须包含 API 31+ (Android 12+)，以支持全新的 `neverForLocation` 蓝牙无定位权限扫描特性。
+   - Android SDK 必须包含 API 31+ (Android 12+)。
 2. **下载并构建**：
    - 在 Android Studio 中导入该项目。
    - 等待 Gradle 同步完成，点击 `Sync Project with Gradle Files`。
@@ -82,3 +97,13 @@ app/src/main/java/com/example/dianzicheng/
    - 准备一台拥有蓝牙功能的 Android 真机（开启手机蓝牙）。
    - 将真机连接至电脑，并在 Android Studio 中点击 **Run** 按钮。
    - 应用内置了 `LaunchedEffect` 自动寻秤扫描，开启应用后直接站上体脂秤即可开始体验极速称重与体脂分析！
+
+---
+
+## 📄 致谢
+
+本项目基于 [maoziban/smart-body-scale-android](https://github.com/maoziban/smart-body-scale-android) 修改，感谢原作者的开源贡献。
+
+## 📝 许可证
+
+沿用上游项目的开源许可证。

@@ -43,5 +43,6 @@ data class ScaleUiState(
     val discoveredScales: List<BleScaleClient.DiscoveredScaleDevice> = emptyList(),
     val isBluetoothEnabled: Boolean = true,
     val isLocationEnabled: Boolean = true,
-    val selectedScaleModel: ScaleModel = ScaleModel.AUTO
+    val selectedScaleModel: ScaleModel = ScaleModel.AUTO,
+    val measuredToastTrigger: Int = 0
 )
