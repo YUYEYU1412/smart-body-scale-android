@@ -41,6 +41,8 @@ fun DashboardContent(
     onSelectMember: (FamilyMember?) -> Unit,
     onNavigateToPairing: () -> Unit = {},
     onToastConsumed: () -> Unit = {},
+    onConfirmSave: () -> Unit = {},
+    onDiscardSave: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -349,6 +351,29 @@ fun DashboardContent(
             confirmButton = {
                 TextButton(onClick = onDismissAlert) {
                     Text("知道了")
+                }
+            }
+        )
+    }
+
+    if (uiState.showSaveConfirmAlert) {
+        AlertDialog(
+            onDismissRequest = onDiscardSave,
+            title = { Text("确认保存本次测量？") },
+            text = {
+                Text(
+                    "本次体重与上次测量相差 ${String.format("%.1f", uiState.saveConfirmDiffKg)}kg，" +
+                        "请确认是否为本人测量，以免误记。"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = onConfirmSave) {
+                    Text("保存")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDiscardSave) {
+                    Text("丢弃")
                 }
             }
         )
@@ -747,6 +772,8 @@ fun DashboardScreen(
         onSelectMember = { viewModel.selectMember(it) },
         onNavigateToPairing = onNavigateToPairing,
         onToastConsumed = { viewModel.consumeMeasuredToast() },
+        onConfirmSave = { viewModel.confirmPendingSave() },
+        onDiscardSave = { viewModel.discardPendingSave() },
         modifier = modifier
     )
 }
