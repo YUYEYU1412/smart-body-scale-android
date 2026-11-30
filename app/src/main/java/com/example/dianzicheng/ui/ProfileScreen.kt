@@ -315,7 +315,7 @@ fun ProfileContent(
                     )
                     SettingsItem(
                         title = "关于软件",
-                        subtitle = "版本 1.8.0（长按查看运行日志）",
+                        subtitle = "版本 1.8.1（长按查看运行日志）",
                         icon = Icons.Default.Info,
                         onClick = {
                             try {

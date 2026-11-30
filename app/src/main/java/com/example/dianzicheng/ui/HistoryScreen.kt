@@ -2,6 +2,9 @@ package com.example.dianzicheng.ui
 
 import android.content.Intent
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -109,10 +112,14 @@ fun calculateTrendStatistics(
     val distinctDays = points.map { dayFormat.format(Date(it.first.measuredAtEpochMs)) }.distinct().size
     val average = points.map { it.second }.average()
 
+    // 日期范围文字基于「所选时间周期」的起止日期展示（而非数据实际跨度），
+    // 保证切换时间范围时日期区间同步变化，反馈一目了然（对齐参考图「周」视图的日期范围）。
     val mmDdFormat = SimpleDateFormat("MM/dd", Locale.getDefault())
-    val startStr = mmDdFormat.format(Date(earliest.first.measuredAtEpochMs))
-    val endStr = mmDdFormat.format(Date(latest.first.measuredAtEpochMs))
-    val dateRangeText = if (startStr == endStr) startStr else "$startStr-$endStr"
+    val now = System.currentTimeMillis()
+    val rangeStartMs = now - timeRange.days * 86400000L
+    val rangeStartStr = mmDdFormat.format(Date(rangeStartMs))
+    val rangeEndStr = mmDdFormat.format(Date(now))
+    val dateRangeText = if (rangeStartStr == rangeEndStr) rangeStartStr else "$rangeStartStr-$rangeEndStr"
 
     val healthTip = when (metric) {
         HistoryMetric.WEIGHT -> {
@@ -545,8 +552,10 @@ fun TrendTopBar(
 }
 
 /**
- * 现代高质感时间切换胶囊控件（近一周、近一月、近90天、近半年）
- * 消除层叠黑灰背景，内嵌纯白圆角胶囊与自然柔光阴影，完全契合参考图质感
+ * 现代高质感时间切换分段控件（近一周、近一月、近90天、近半年）
+ *
+ * 对齐参考图「分段控件」质感：浅灰圆角底 + 选中项白色凸起胶囊（带柔和阴影立体感），
+ * 选中项随点击平滑滑动过渡，选中文字加粗高亮，未选中项弱化为灰色，切换反馈一目了然。
  */
 @Composable
 fun TimeRangeCapsuleSegment(
@@ -555,59 +564,86 @@ fun TimeRangeCapsuleSegment(
     modifier: Modifier = Modifier
 ) {
     val ranges = HistoryTimeRange.entries
+    val selectedIndex = ranges.indexOf(selectedRange).coerceAtLeast(0)
 
-    Box(
+    // 每个选项等宽，选中指示器的横向偏移 = 选中序号 × 单项宽度，实现平滑滑动
+    val itemCount = ranges.size
+    val indicatorFraction by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = spring(
+            dampingRatio = 0.82f,
+            stiffness = 380f
+        ),
+        label = "timeRangeIndicator"
+    )
+
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 40.dp)
-            .height(IntrinsicSize.Min)
-            .background(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                shape = RoundedCornerShape(12.dp)
-            )
-            .padding(3.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxSize(),
-            verticalAlignment = Alignment.CenterVertically
+        // 每个选项的可用宽度（容器总宽 / 选项数）
+        val itemWidth = maxWidth / itemCount
+        // 选中胶囊的横向偏移（相对容器左侧）
+        val indicatorOffsetX = itemWidth * indicatorFraction
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 40.dp)
+                .background(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                .padding(3.dp)
         ) {
-            ranges.forEach { range ->
-                val isSelected = range == selectedRange
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .then(
-                            if (isSelected) {
-                                Modifier
-                                    .shadow(
-                                        elevation = 1.5.dp,
-                                        shape = RoundedCornerShape(9.dp),
-                                        spotColor = Color(0x20000000),
-                                        ambientColor = Color(0x10000000)
-                                    )
-                                    .background(
-                                        color = MaterialTheme.colorScheme.surface,
-                                        shape = RoundedCornerShape(9.dp)
-                                    )
-                            } else {
-                                Modifier
-                            }
-                        )
-                        .clip(RoundedCornerShape(9.dp))
-                        .clickable { onSelectRange(range) }
-                        .padding(vertical = 6.dp, horizontal = 2.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = range.label,
-                        fontSize = 13.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
+            // 选中指示器：白色凸起胶囊，随选中项平滑滑动
+            Box(
+                modifier = Modifier
+                    .offset(x = indicatorOffsetX)
+                    .width(itemWidth - 6.dp)
+                    .fillMaxHeight()
+                    .shadow(
+                        elevation = 2.dp,
+                        shape = RoundedCornerShape(9.dp),
+                        spotColor = Color(0x33000000),
+                        ambientColor = Color(0x1A000000)
                     )
+                    .background(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(9.dp)
+                    )
+            )
+
+            // 选项文字层
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ranges.forEach { range ->
+                    val isSelected = range == selectedRange
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable { onSelectRange(range) }
+                            .padding(vertical = 6.dp, horizontal = 2.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = range.label,
+                            fontSize = 13.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                            },
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
